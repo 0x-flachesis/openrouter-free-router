@@ -38,6 +38,7 @@ pnpm test:e2e # real upstream, needs RUN_E2E=1
 | `PORT` | `3000` |
 | `MODEL_REFRESH_MS` | `60000` |
 | `REQUEST_TIMEOUT_MS` | `60000` |
+| `MODEL_COOLDOWN_MS` | `600000` (10 minutes, `0` disables) |
 | `OPENROUTER_REFERER` | `https://flachesis.org` |
 | `OPENROUTER_TITLE` | `OpenCode` |
 
@@ -49,6 +50,24 @@ Client `Authorization: Bearer <OpenRouter key>` is forwarded upstream when prese
 - Free candidates are tried in cache order (context_length desc, created desc) before user fallback models, so the first paid attempt happens only after all free candidates returned retryable failures.
 - Context-length errors from any candidate immediately return `400 context_length_exceeded` and do not continue to later candidates.
 - Caller `model` does not change routing; it is not used for candidate selection.
+
+## Model cooldown
+
+After a free model fails with a retryable error (429 / 5xx / timeout / network
+error), it is put on cooldown for `MODEL_COOLDOWN_MS` (default 10 minutes) and
+skipped by subsequent requests:
+
+- `400 context length exceeded` and other non-429 4xx errors are request
+  problems, not model problems — they never trigger a cooldown.
+- A successful call clears the cooldown early.
+- If every free model is cooling down, the one that unblocks soonest (least
+  remaining cooldown) is still tried, so availability never drops to zero.
+- User fallback models (`body.models`) are never subject to cooldown; an
+  explicit user choice is always attempted.
+- Cooldown state is in-memory: it resets on restart. Streaming responses that
+  break mid-stream after a 200 header cannot be attributed retroactively and
+  do not trigger a cooldown.
+- `GET /health` reports how many models are currently cooling down.
 
 > **Important — "free" still requires a key.** Even `:free` / `stealth/crouton-alpha`
 > models return `401 No cookie auth credentials found` when called anonymously.

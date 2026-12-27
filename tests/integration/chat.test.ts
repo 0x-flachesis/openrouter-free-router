@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import { ModelCache } from "../../src/cache/modelCache.js";
+import { CooldownCache } from "../../src/cache/cooldownCache.js";
 import { loadConfig } from "../../src/config.js";
 
 function buildApp(fetchFn: typeof fetch) {
@@ -156,5 +157,30 @@ describe("POST /v1/chat/completions", () => {
     expect(res.status).toBe(401);
     const json: any = await res.json();
     expect(json.error.message).toContain("No cookie auth credentials found");
+  });
+
+  it("skips cooled-down free models on subsequent requests", async () => {
+    const cache = new ModelCache();
+    (cache as any).models = [
+      { id: "m1/free", name: "M1", created: 100, context_length: 1000 },
+      { id: "m2/free", name: "M2", created: 90, context_length: 900 },
+    ];
+    const cooldown = new CooldownCache(600_000);
+    const ok = () => new Response(JSON.stringify({ choices: [] }), { status: 200 });
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(new Response("rate", { status: 429 })) // request 1: m1 fails
+      .mockResolvedValueOnce(ok()) // request 1: m2 succeeds
+      .mockResolvedValueOnce(ok()); // request 2: m2 again, m1 skipped
+    const app = createApp({ config: loadConfig(), cache, fetchFn: fetchFn as any, cooldown });
+
+    const res1 = await app.request("/v1/chat/completions", post({ messages: [] }));
+    expect(res1.status).toBe(200);
+    const res2 = await app.request("/v1/chat/completions", post({ messages: [] }));
+    expect(res2.status).toBe(200);
+
+    const models = fetchFn.mock.calls.map(
+      (c) => JSON.parse((c[1] as any).body).model,
+    );
+    expect(models).toEqual(["m1/free", "m2/free", "m2/free"]);
   });
 });

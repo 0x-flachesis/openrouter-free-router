@@ -9,7 +9,9 @@ const cache = new ModelCache();
 
 await cache.refresh();
 cache.start(config.modelRefreshMs);
-console.log(`model cache: ${cache.get().length} free models`);
+console.log(
+  `model cache: ${cache.get().length} free models, model cooldown: ${config.cooldownMs}ms`,
+);
 
 const app = createApp({ config, cache, onAttempt: (m, a) => console.log(`[attempt ${a}] ${m}`) });
 

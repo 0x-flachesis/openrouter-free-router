@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { routeChatCall } from "../../src/services/router.js";
 import { loadConfig } from "../../src/config.js";
+import { CooldownCache } from "../../src/cache/cooldownCache.js";
 
 const config = { ...loadConfig(), requestTimeoutMs: 60000 };
 const models = [
@@ -175,5 +176,147 @@ describe("routeChatCall", () => {
     expect(sent.get("HTTP-Referer")).toBe("https://flachesis.org");
     expect(sent.get("X-Title")).toBe("OpenCode");
     expect(sent.get("User-Agent")).toBe("openrouter-free-router/0.1");
+  });
+});
+
+describe("routeChatCall + cooldown", () => {
+  function sentModels(fetchFn: any): string[] {
+    return fetchFn.mock.calls.map((c: any[]) => JSON.parse(c[1].body).model);
+  }
+  // Fresh Response per call: a Response body can only be read once.
+  const okAlways = () => vi.fn().mockImplementation(() => Promise.resolve(jsonResp(200, {})));
+
+  it("marks a model cooling down on retryable failure and skips it next request", async () => {
+    const cooldown = new CooldownCache(600_000);
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(resp(429, "rate")) // m1 fails on request 1
+      .mockImplementation(() => Promise.resolve(jsonResp(200, {})));
+    const out1 = await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect((out1 as any).model).toBe("m2");
+    expect(cooldown.isCooling("m1")).toBe(true);
+
+    const out2 = await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect((out2 as any).model).toBe("m2");
+    expect(sentModels(fetchFn)).toEqual(["m1", "m2", "m2"]); // request 2 skipped m1
+  });
+
+  it("marks cooldown also when the non-streaming body read fails", async () => {
+    const cooldown = new CooldownCache(600_000);
+    const fetchFn = vi.fn().mockImplementation(() =>
+      Promise.resolve(jsonResp(200, { error: { message: "boom", code: 503 } })),
+    );
+    const out = await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect(out.kind).toBe("all-failed");
+    expect(cooldown.isCooling("m1")).toBe(true);
+    expect(cooldown.isCooling("m2")).toBe(true);
+    expect(cooldown.isCooling("m3")).toBe(true);
+  });
+
+  it("does NOT mark cooldown on context-length", async () => {
+    const cooldown = new CooldownCache(600_000);
+    const fetchFn = vi.fn().mockResolvedValueOnce(
+      jsonResp(400, { error: { message: "maximum context length exceeded" } }),
+    );
+    await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect(cooldown.isCooling("m1")).toBe(false);
+    expect(cooldown.size).toBe(0);
+  });
+
+  it("does NOT mark cooldown on other client errors", async () => {
+    const cooldown = new CooldownCache(600_000);
+    const fetchFn = vi.fn().mockResolvedValueOnce(
+      jsonResp(400, { error: { message: "bad role" } }),
+    );
+    await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect(cooldown.isCooling("m1")).toBe(false);
+    expect(cooldown.size).toBe(0);
+  });
+
+  it("marks cooldown for streaming failures too", async () => {
+    const cooldown = new CooldownCache(600_000);
+    const fetchFn = vi.fn().mockImplementation(() => Promise.resolve(resp(503, "down")));
+    const out = await routeChatCall({ body: { messages: [], stream: true }, models, config, fetchFn, cooldown });
+    expect(out.kind).toBe("all-failed");
+    expect(cooldown.isCooling("m1")).toBe(true);
+    expect(cooldown.isCooling("m2")).toBe(true);
+  });
+
+  it("clears cooldown when a forced attempt succeeds", async () => {
+    let now = 1_000_000;
+    const cooldown = new CooldownCache(600_000, () => now);
+    cooldown.markFailed("m3"); // marked first → least remaining
+    now += 1000;
+    cooldown.markFailed("m2");
+    now += 1000;
+    cooldown.markFailed("m1"); // all free models cooling → forced attempt picks m3
+    const fetchFn = okAlways();
+    const out = await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect((out as any).model).toBe("m3");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(cooldown.isCooling("m3")).toBe(false);
+    expect(cooldown.isCooling("m1")).toBe(true);
+    expect(cooldown.isCooling("m2")).toBe(true);
+
+    // m1/m2 still cooling so the next request goes straight to m3.
+    const out2 = await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect((out2 as any).model).toBe("m3");
+    expect(sentModels(fetchFn)).toEqual(["m3", "m3"]);
+  });
+
+  it("never cools down user fallback models", async () => {
+    const cooldown = new CooldownCache(600_000);
+    const fetchFn = vi.fn().mockImplementation(() => Promise.resolve(resp(429, "rate")));
+    const out = await routeChatCall({
+      body: { messages: [], models: ["paid/fallback"] },
+      models,
+      config,
+      fetchFn,
+      cooldown,
+    });
+    expect(out.kind).toBe("all-failed");
+    expect(cooldown.isCooling("m1")).toBe(true);
+    expect(cooldown.isCooling("paid/fallback")).toBe(false);
+    expect(cooldown.size).toBe(3);
+
+    // Even an explicitly cooled fallback id is still tried as a user fallback.
+    // (Fresh tracker so only the fallback itself is cooling.)
+    const cooldown2 = new CooldownCache(600_000);
+    cooldown2.markFailed("paid/fallback");
+    const fetchFn2 = vi.fn()
+      .mockResolvedValueOnce(resp(429, "rate"))
+      .mockResolvedValueOnce(resp(429, "rate"))
+      .mockResolvedValueOnce(resp(429, "rate"))
+      .mockImplementation(() => Promise.resolve(jsonResp(200, {})));
+    const out2 = await routeChatCall({
+      body: { messages: [], models: ["paid/fallback"] },
+      models,
+      config,
+      fetchFn: fetchFn2,
+      cooldown: cooldown2,
+    });
+    expect((out2 as any).model).toBe("paid/fallback");
+    expect(sentModels(fetchFn2)).toEqual(["m1", "m2", "m3", "paid/fallback"]);
+  });
+
+  it("cooldown of 0 disables filtering entirely", async () => {
+    const cooldown = new CooldownCache(0);
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(resp(429, "rate"))
+      .mockImplementation(() => Promise.resolve(jsonResp(200, {})));
+    const out1 = await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect((out1 as any).model).toBe("m2");
+    const out2 = await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect((out2 as any).model).toBe("m1"); // no cooldown → normal order
+    expect(sentModels(fetchFn)).toEqual(["m1", "m2", "m1"]);
+  });
+
+  it("behaves as before when no cooldown is provided", async () => {
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(resp(429, "rate"))
+      .mockResolvedValueOnce(resp(429, "rate"))
+      .mockResolvedValueOnce(jsonResp(200, {}));
+    const out = await routeChatCall({ body: { messages: [] }, models, config, fetchFn });
+    expect(out.kind).toBe("ok");
+    expect((out as any).model).toBe("m3");
   });
 });

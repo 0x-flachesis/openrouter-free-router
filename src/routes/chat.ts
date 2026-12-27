@@ -2,18 +2,20 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { routeChatCall } from "../services/router.js";
 import type { Config } from "../config.js";
+import type { CooldownCache } from "../cache/cooldownCache.js";
 import type { FreeModel } from "../types.js";
 
 export interface ChatDeps {
   config: Config;
   getModels: () => FreeModel[];
   fetchFn?: typeof fetch;
+  cooldown?: CooldownCache;
   onAttempt?: (model: string, attempt: number) => void;
 }
 
 export function chatRoutes(deps: ChatDeps) {
   const app = new Hono();
-  const { config, getModels, fetchFn, onAttempt } = deps;
+  const { config, getModels, fetchFn, cooldown, onAttempt } = deps;
 
   app.post("/v1/chat/completions", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -36,6 +38,7 @@ export function chatRoutes(deps: ChatDeps) {
       config,
       fetchFn,
       signal: upstreamSignal,
+      cooldown,
       onAttempt,
     });
 

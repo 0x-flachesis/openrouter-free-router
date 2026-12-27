@@ -1,4 +1,5 @@
 import type { Config } from "../config.js";
+import type { CooldownCache } from "../cache/cooldownCache.js";
 import type { FreeModel } from "../types.js";
 import {
   callUpstream,
@@ -23,6 +24,8 @@ export interface RoutedCall {
   config: Config;
   fetchFn?: typeof fetch;
   signal?: AbortSignal;
+  /** Cooldown tracker; only free candidates are filtered/marked, user fallbacks never are. */
+  cooldown?: CooldownCache;
   onAttempt?: (model: string, attempt: number) => void;
 }
 
@@ -42,10 +45,11 @@ export function userFallbackModels(body: Record<string, unknown>): string[] {
 }
 
 export async function routeChatCall(opts: RoutedCall): Promise<RouterOutcome> {
-  const { body, apiKey, headers, models, config, fetchFn, signal, onAttempt } = opts;
-  const freeCandidates = [...models];
+  const { body, apiKey, headers, models, config, fetchFn, signal, onAttempt, cooldown } = opts;
+  const activeFree = cooldown ? cooldown.filterFree(models) : models;
+  const freeCandidates = [...activeFree];
   const fallbackCandidates = userFallbackModels(body).filter(
-    (id) => !freeCandidates.some((m) => m.id === id),
+    (id) => !models.some((m) => m.id === id),
   );
   const candidates = [
     ...freeCandidates.map((m) => ({ id: m.id, tier: "free" as const })),
@@ -75,11 +79,13 @@ export async function routeChatCall(opts: RoutedCall): Promise<RouterOutcome> {
       if (f.kind === "client-error") {
         return { kind: "client-error", model: candidate.id, failure: f };
       }
+      if (candidate.tier === "free") cooldown?.markFailed(candidate.id);
       lastReason = f.reason;
       continue;
     }
 
     if (body.stream === true) {
+      if (candidate.tier === "free") cooldown?.markSuccess(candidate.id);
       return { kind: "ok", response: result.response, status: result.status, model: candidate.id };
     }
 
@@ -92,10 +98,12 @@ export async function routeChatCall(opts: RoutedCall): Promise<RouterOutcome> {
       if (f.kind === "client-error") {
         return { kind: "client-error", model: candidate.id, failure: f };
       }
+      if (candidate.tier === "free") cooldown?.markFailed(candidate.id);
       lastReason = f.reason;
       continue;
     }
 
+    if (candidate.tier === "free") cooldown?.markSuccess(candidate.id);
     const responseHeaders = new Headers();
     responseHeaders.set("Content-Type", "application/json");
     const okResponse = new Response(read.text, {

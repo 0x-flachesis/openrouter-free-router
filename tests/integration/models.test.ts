@@ -24,11 +24,11 @@ describe("GET /v1/models + /health", () => {
     expect(json.data.map((m: any) => m.id)).toEqual(["big/free", "small/free"]);
   });
 
-  it("GET /health returns ok + count", async () => {
+  it("GET /health returns ok + count + cooling", async () => {
     const app = await buildApp();
     const res = await app.request("/health");
     expect(res.status).toBe(200);
     const json: any = await res.json();
-    expect(json).toEqual({ ok: true, models: 2 });
+    expect(json).toEqual({ ok: true, models: 2, cooling: 0 });
   });
 });

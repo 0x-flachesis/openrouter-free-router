@@ -1,7 +1,8 @@
 import { Hono } from "hono";
+import type { CooldownCache } from "../cache/cooldownCache.js";
 import type { FreeModel } from "../types.js";
 
-export function modelsRoutes(getModels: () => FreeModel[]) {
+export function modelsRoutes(getModels: () => FreeModel[], cooldown?: CooldownCache) {
   const app = new Hono();
   app.get("/v1/models", (c) => {
     const models = getModels();
@@ -16,6 +17,6 @@ export function modelsRoutes(getModels: () => FreeModel[]) {
       })),
     });
   });
-  app.get("/health", (c) => c.json({ ok: true, models: getModels().length }));
+  app.get("/health", (c) => c.json({ ok: true, models: getModels().length, cooling: cooldown?.size ?? 0 }));
   return app;
 }
