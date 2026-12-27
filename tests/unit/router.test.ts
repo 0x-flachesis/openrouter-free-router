@@ -200,6 +200,18 @@ describe("routeChatCall + cooldown", () => {
     expect(sentModels(fetchFn)).toEqual(["m1", "m2", "m2"]); // request 2 skipped m1
   });
 
+  it("logs the failure reason when marking cooldown", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cooldown = new CooldownCache(600_000);
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(resp(429, "rate limited"))
+      .mockImplementation(() => Promise.resolve(jsonResp(200, {})));
+    await routeChatCall({ body: { messages: [] }, models, config, fetchFn, cooldown });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain("[cooldown] m1: upstream 429");
+    warn.mockRestore();
+  });
+
   it("marks cooldown also when the non-streaming body read fails", async () => {
     const cooldown = new CooldownCache(600_000);
     const fetchFn = vi.fn().mockImplementation(() =>

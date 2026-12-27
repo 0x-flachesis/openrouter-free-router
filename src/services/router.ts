@@ -79,7 +79,10 @@ export async function routeChatCall(opts: RoutedCall): Promise<RouterOutcome> {
       if (f.kind === "client-error") {
         return { kind: "client-error", model: candidate.id, failure: f };
       }
-      if (candidate.tier === "free") cooldown?.markFailed(candidate.id);
+      if (candidate.tier === "free") {
+        console.warn(`[cooldown] ${candidate.id}: ${f.reason}`);
+        cooldown?.markFailed(candidate.id);
+      }
       lastReason = f.reason;
       continue;
     }
@@ -98,7 +101,10 @@ export async function routeChatCall(opts: RoutedCall): Promise<RouterOutcome> {
       if (f.kind === "client-error") {
         return { kind: "client-error", model: candidate.id, failure: f };
       }
-      if (candidate.tier === "free") cooldown?.markFailed(candidate.id);
+      if (candidate.tier === "free") {
+        console.warn(`[cooldown] ${candidate.id}: ${f.reason}`);
+        cooldown?.markFailed(candidate.id);
+      }
       lastReason = f.reason;
       continue;
     }
